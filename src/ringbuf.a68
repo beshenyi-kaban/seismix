@@ -1,0 +1,73 @@
+CO ----------------------------------------------------------------- CO
+CO  ringbuf.a68  --  fixed-capacity SPSC ring buffer for SAMPLE        CO
+CO                                                                    CO
+CO  One producer thread feeds samples in via `push`, one consumer     CO
+CO  thread drains them via `pop`.  Capacity is fixed at construction. CO
+CO ----------------------------------------------------------------- CO
+
+PR include "src/types.a68" PR
+
+MODE RINGBUF = STRUCT (
+    INT          capacity,
+    INT          head,                CO  next slot to write           CO
+    INT          tail,                CO  next slot to read            CO
+    INT          count,               CO  current occupancy            CO
+    FLEX [1:0] SAMPLE buf
+);
+
+PROC new ringbuf = (INT cap) REF RINGBUF :
+    HEAP RINGBUF := (cap, 1, 1, 0, HEAP [1:cap] SAMPLE);
+
+CO  Push a sample; returns TRUE on success, FALSE if the buffer is
+CO  full and the sample had to be dropped.
+PROC push = (REF RINGBUF r, SAMPLE s) BOOL :
+    BEGIN
+        IF count OF r >= capacity OF r
+        THEN FALSE
+        ELSE
+            (buf OF r)[head OF r] := s;
+            head OF r := (head OF r MOD capacity OF r) + 1;
+            count OF r +:= 1;
+            TRUE
+        FI
+    END;
+
+CO  Pop the oldest sample.  The caller must check `available` first;
+CO  popping from an empty buffer returns 0.0 and does not advance.
+PROC pop = (REF RINGBUF r) SAMPLE :
+    IF count OF r = 0
+    THEN 0.0
+    ELSE
+        SAMPLE s := (buf OF r)[tail OF r];
+        tail OF r := (tail OF r MOD capacity OF r) + 1;
+        count OF r -:= 1;
+        s
+    FI;
+
+PROC available = (REF RINGBUF r) INT : count OF r;
+
+PROC is full = (REF RINGBUF r) BOOL : count OF r = capacity OF r;
+
+PROC is empty = (REF RINGBUF r) BOOL : count OF r = 0;
+
+CO  Bulk drain: copies up to UPB out elements into `out`, returning
+CO  the number actually copied.  Useful for batching DSP work on
+CO  blocks of samples rather than one at a time.
+PROC drain = (REF RINGBUF r, REF [] SAMPLE out) INT :
+    BEGIN
+        INT n := available (r);
+        IF n > UPB out THEN n := UPB out FI;
+        FOR i TO n DO
+            out[i] := (buf OF r)[tail OF r];
+            tail OF r := (tail OF r MOD capacity OF r) + 1
+        OD;
+        count OF r -:= n;
+        n
+    END;
+
+CO  Reset all state to empty.  Does not zero the underlying buffer
+CO  storage; the next push will overwrite slot 1.
+PROC reset ringbuf = (REF RINGBUF r) VOID :
+    BEGIN head OF r := 1; tail OF r := 1; count OF r := 0 END;
+
+SKIP

@@ -1,0 +1,86 @@
+CO ----------------------------------------------------------------- CO
+CO  types.a68 -- shared MODEs and constants used across seismix.       CO
+CO                                                                     CO
+CO  All time stamps are UTC seconds since the GPS epoch                CO
+CO  (1980-01-06T00:00:00Z), stored as a 64-bit LONG REAL.              CO
+CO ----------------------------------------------------------------- CO
+
+CO -- physical and astronomical constants -- CO
+REAL pi              = 3.14159265358979323846;
+REAL deg to rad      = pi / 180.0;
+REAL rad to deg      = 180.0 / pi;
+
+CO  WGS-84 ellipsoid parameters.  We use the semi-major axis as the
+CO  spherical earth radius for great-circle distance, since the
+CO  flattening contribution is below 0.3% for teleseismic distances.
+REAL wgs84 a         = 6378137.0;          CO  semi-major axis, metres CO
+REAL wgs84 f         = 1.0 / 298.257223563;
+REAL wgs84 b         = 6356752.314245;     CO  semi-minor, metres      CO
+REAL earth radius km = 6371.0;             CO  mean radius, km         CO
+
+CO -- common error codes -- CO
+INT ok               = 0;
+INT err io           = -1;
+INT err format       = -2;
+INT err domain       = -3;
+INT err overflow     = -4;
+INT err notrigger    = -5;
+
+CO -- sample type.  Seismometers deliver signed 24- or 32-bit counts;  CO
+CO -- we widen to REAL on ingest so all DSP runs in floating point.    CO
+MODE SAMPLE = REAL;
+
+CO -- a contiguous trace, with metadata.                               CO
+MODE TRACE = STRUCT (
+    STRING       network,
+    STRING       station,
+    STRING       channel,
+    REAL         sample rate,         CO  Hz                          CO
+    REAL         start time,          CO  GPS seconds                 CO
+    FLEX [1:0] SAMPLE samples
+);
+
+CO -- a 3-D location on (or below) the ellipsoid.                     CO
+MODE LOCATION = STRUCT (
+    REAL latitude,                    CO  degrees, +N                 CO
+    REAL longitude,                   CO  degrees, +E                 CO
+    REAL depth km                     CO  positive downward           CO
+);
+
+CO -- one detected pick at a single station.                           CO
+MODE PICK = STRUCT (
+    STRING station,
+    STRING phase,                     CO  "P" or "S"                  CO
+    REAL   time,                      CO  GPS seconds                 CO
+    REAL   uncertainty,               CO  seconds, 1-sigma            CO
+    REAL   amplitude,                 CO  peak counts (raw)           CO
+    REAL   snr                        CO  dimensionless               CO
+);
+
+CO -- an associated event, with one or more picks.                    CO
+MODE EVENT = STRUCT (
+    LOCATION    hypocenter,
+    REAL        origin time,
+    REAL        magnitude,
+    STRING      magnitude type,       CO  "Ml", "Mw", ...             CO
+    FLEX [1:0] PICK picks
+);
+
+CO  Numerical safety: the smallest positive value we treat as "not
+CO  zero" when guarding logarithms and divisions.  Chosen so that
+CO  log(eps tiny) is still well within REAL range on a 64-bit IEEE
+CO  build.
+REAL eps tiny = 1.0e-300;
+
+PROC clamp = (REAL x, REAL lo, REAL hi) REAL :
+    IF x < lo THEN lo
+    ELIF x > hi THEN hi
+    ELSE x
+    FI;
+
+CO  square, cubed -- we use these enough that named helpers improve
+CO  readability of the magnitude formulas.
+PROC sq  = (REAL x) REAL : x * x;
+PROC cub = (REAL x) REAL : x * x * x;
+
+SKIP

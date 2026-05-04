@@ -1,0 +1,127 @@
+CO ----------------------------------------------------------------- CO
+CO  filter.a68 -- Butterworth IIR filter design and biquad cascade.   CO
+CO                                                                    CO
+CO  We use the standard direct-form-II transposed biquad section as   CO
+CO  the building block.  Higher-order filters are realised as a       CO
+CO  cascade of biquads (and one first-order section for odd orders). CO
+CO ----------------------------------------------------------------- CO
+
+PR include "src/types.a68" PR
+
+CO  One biquad section.  State is kept in z1, z2 between calls so the
+CO  same BIQUAD instance can be re-used to filter a streaming trace
+CO  one sample at a time.
+MODE BIQUAD = STRUCT (
+    REAL b0, b1, b2,                  CO  numerator coefficients      CO
+    REAL a1, a2,                      CO  denominator (a0 == 1)       CO
+    REAL z1, z2                       CO  delay line                  CO
+);
+
+CO  Apply a single sample through one biquad.  Direct-form II
+CO  transposed.  Updates state in place.
+PROC biquad step = (REF BIQUAD bq, SAMPLE x) SAMPLE :
+    BEGIN
+        REAL y := b0 OF bq * x + z1 OF bq;
+        z1 OF bq := b1 OF bq * x - a1 OF bq * y + z2 OF bq;
+        z2 OF bq := b2 OF bq * x - a2 OF bq * y;
+        y
+    END;
+
+MODE FILTER = STRUCT (
+    INT order,
+    FLEX [1:0] BIQUAD sections
+);
+
+CO  Pre-warp a digital corner frequency into the analog domain so the
+CO  bilinear transform places the digital -3 dB point at fc.
+CO  fs is the sample rate in Hz, fc the corner in Hz.
+PROC prewarp = (REAL fc, REAL fs) REAL :
+    BEGIN
+        REAL t := 1.0 / fs;
+        2.0 / t * tan (pi * fc * t)
+    END;
+
+CO  Design a Butterworth lowpass of even `order` with corner `fc`.
+CO  The filter is normalised to unity gain at DC.
+PROC design butter lp = (INT order, REAL fc, REAL fs) REF FILTER :
+    BEGIN
+        REF FILTER f := HEAP FILTER;
+        order OF f := order;
+        INT n sections := (order + 1) OVER 2;
+        sections OF f := HEAP [1 : n sections] BIQUAD;
+
+        REAL wc := prewarp (fc, fs);
+        REAL k  := wc / (2.0 * fs);    CO  bilinear scale factor       CO
+
+        FOR k sec TO n sections DO
+            CO  pole pair angle for k-th section of an N-th order
+            CO  Butterworth (Oppenheim & Schafer, eq. 8.106).
+            REAL theta := pi * (2.0 * k sec - 1.0) / (2.0 * order) + pi / 2.0;
+            REAL re := wc * cos (theta);
+            REAL im := wc * sin (theta);
+
+            CO  Bilinear transform of the analog biquad
+            CO     H(s) = wc^2 / (s^2 - 2 re s + (re^2 + im^2))
+            REAL d := 1.0 - 2.0 * re / (2.0 * fs) + (re*re + im*im) / (4.0 * fs * fs);
+            REAL b0 := wc * wc / (4.0 * fs * fs) / d;
+            REAL b1 := 2.0 * b0;
+            REAL b2 := b0;
+            REAL a1 := (2.0 * (re*re + im*im) / (4.0 * fs * fs) - 2.0) / d;
+            REAL a2 := (1.0 + 2.0 * re / (2.0 * fs)
+                            + (re*re + im*im) / (4.0 * fs * fs)) / d;
+
+            (sections OF f)[k sec] := (b0, b1, b2, a1, a2, 0.0, 0.0)
+        OD;
+        f
+    END;
+
+CO  Run a complete trace through the filter; returns a freshly
+CO  allocated array of the same length.  State in `f` is left at the
+CO  end-of-trace value so successive blocks can be filtered
+CO  contiguously.
+PROC apply filter = (REF FILTER f, [] SAMPLE x) [] SAMPLE :
+    BEGIN
+        [1 : UPB x] SAMPLE y;
+        FOR i TO UPB x DO
+            REAL v := x[i];
+            FOR s TO UPB sections OF f DO
+                v := biquad step (sections OF f [s], v)
+            OD;
+            y[i] := v
+        OD;
+        y
+    END;
+
+CO  Highpass: spectrally invert the lowpass impulse response.  This is
+CO  exact for a Butterworth design when fs/2 - fc is also a valid
+CO  corner.
+PROC design butter hp = (INT order, REAL fc, REAL fs) REF FILTER :
+    BEGIN
+        REF FILTER f := design butter lp (order, fs / 2.0 - fc, fs);
+        FOR k TO UPB sections OF f DO
+            REF BIQUAD bq := sections OF f [k];
+            b1 OF bq := - b1 OF bq      CO  flip sign of odd-power b   CO
+        OD;
+        f
+    END;
+
+CO  Bandpass: cascade an HP and an LP.  Order is per-side; the
+CO  resulting filter has order 2*order.
+PROC design butter bp = (INT order, REAL f lo, REAL f hi, REAL fs) REF FILTER :
+    BEGIN
+        REF FILTER hp := design butter hp (order, f lo, fs);
+        REF FILTER lp := design butter lp (order, f hi, fs);
+        REF FILTER f  := HEAP FILTER;
+        order OF f := 2 * order;
+        INT n := UPB sections OF hp + UPB sections OF lp;
+        sections OF f := HEAP [1:n] BIQUAD;
+        FOR i TO UPB sections OF hp DO
+            (sections OF f)[i] := (sections OF hp)[i]
+        OD;
+        FOR i TO UPB sections OF lp DO
+            (sections OF f)[UPB sections OF hp + i] := (sections OF lp)[i]
+        OD;
+        f
+    END;
+
+SKIP

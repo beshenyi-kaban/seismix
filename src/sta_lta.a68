@@ -1,0 +1,99 @@
+CO ----------------------------------------------------------------- CO
+CO  sta_lta.a68 -- recursive STA/LTA trigger.                         CO
+CO                                                                    CO
+CO  The classic short-term-average / long-term-average trigger as     CO
+CO  formulated by Withers et al. (1998, BSSA 88).  We use the          CO
+CO  recursive (single-pole) formulation:                              CO
+CO                                                                    CO
+CO    sta[n] = alpha_s * x[n]^2 + (1 - alpha_s) * sta[n-1]            CO
+CO    lta[n] = alpha_l * x[n]^2 + (1 - alpha_l) * lta[n-1]            CO
+CO                                                                    CO
+CO  with alpha_s = 1 / (sta_sec * fs) and likewise for the LTA.       CO
+CO                                                                    CO
+CO  Trigger is declared when sta/lta exceeds `on level`.  While       CO
+CO  triggered the LTA is *frozen* so that the elevated signal energy  CO
+CO  does not bleed into the long-term average and prematurely         CO
+CO  terminate the trigger.                                            CO
+CO ----------------------------------------------------------------- CO
+
+PR include "src/types.a68" PR
+
+MODE DETECTOR = STRUCT (
+    REAL alpha s,                     CO  STA smoothing constant       CO
+    REAL alpha l,                     CO  LTA smoothing constant       CO
+    REAL on level,                    CO  trigger-on threshold         CO
+    REAL off level,                   CO  trigger-off threshold        CO
+    REAL sta,                         CO  current short-term average   CO
+    REAL lta,                         CO  current long-term average    CO
+    BOOL triggered,
+    INT  samples seen,                CO  monotonic sample counter     CO
+    INT  warmup samples               CO  before this, no triggers     CO
+);
+
+CO  Construct a detector from human-friendly parameters.
+CO    sta sec   : short-term window length, seconds (e.g. 1.0)
+CO    lta sec   : long-term  window length, seconds (e.g. 30.0)
+CO    on level  : ratio above which trigger fires  (e.g. 4.0)
+CO    off level : ratio below which trigger clears (e.g. 1.5)
+CO    sample rate : Hz
+PROC new detector = (REAL sta sec, REAL lta sec,
+                     REAL on level, REAL off level,
+                     REAL sample rate) REF DETECTOR :
+    BEGIN
+        REF DETECTOR d := HEAP DETECTOR;
+        alpha s OF d        := 1.0 / (sta sec * sample rate);
+        alpha l OF d        := 1.0 / (lta sec * sample rate);
+        on level OF d       := on level;
+        off level OF d      := off level;
+        sta OF d            := 0.0;
+        lta OF d            := 1.0;       CO  avoids div-by-zero on
+                                          CO  the very first sample    CO
+        triggered OF d      := FALSE;
+        samples seen OF d   := 0;
+        warmup samples OF d := ENTIER (lta sec * sample rate);
+        d
+    END;
+
+CO  Feed one sample.  Returns TRUE on the *rising edge* of a trigger,
+CO  FALSE otherwise.  The caller is responsible for any subsequent
+CO  pick refinement (see picker.a68).
+PROC feed = (REF DETECTOR d, SAMPLE x) BOOL :
+    BEGIN
+        REAL e := x * x;              CO  signal energy proxy          CO
+        sta OF d := alpha s OF d * e + (1.0 - alpha s OF d) * sta OF d;
+        IF NOT triggered OF d
+        THEN
+            lta OF d := alpha l OF d * e + (1.0 - alpha l OF d) * lta OF d
+        FI;
+        samples seen OF d +:= 1;
+
+        BOOL fired := FALSE;
+        IF samples seen OF d > warmup samples OF d
+        THEN
+            REAL r := sta OF d / (lta OF d + eps tiny);
+            IF triggered OF d
+            THEN
+                IF r < off level OF d THEN triggered OF d := FALSE FI
+            ELSE
+                IF r > on level OF d
+                THEN triggered OF d := TRUE; fired := TRUE FI
+            FI
+        FI;
+        fired
+    END;
+
+CO  Read out the current STA/LTA ratio without modifying state.  Used
+CO  by tests and by the associator to weight pick quality.
+PROC sta lta ratio = (REF DETECTOR d) REAL :
+    sta OF d / (lta OF d + eps tiny);
+
+CO  Reset all state.  Useful for re-running on simulated traces.
+PROC reset detector = (REF DETECTOR d) VOID :
+    BEGIN
+        sta OF d := 0.0;
+        lta OF d := 1.0;
+        triggered OF d := FALSE;
+        samples seen OF d := 0
+    END;
+
+SKIP
